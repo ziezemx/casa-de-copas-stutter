@@ -7,19 +7,21 @@ using namespace ccs::ui;
 MainPanel::MainPanel (StutterProcessor& p)
     : proc (p),
       rate    (p, id::rate,    "Stutter", dRate, true),
-      refresh (p, id::refresh, "Refresh", -1, true),
+      rateHz  (p, id::rateHz,  "Stutter", dRate, true),
+      refresh (p, id::refresh, "Refresh", dRefresh, true),
       smooth  (p, id::smooth,  "Smooth", dSmooth),
-      chaos   (p, id::chaos,   "Chaos"),
+      chaos   (p, id::chaos,   "Chaos", dChaos),
       feel    (p, id::feel,  { "STRAIGHT", "TRIPLET", "DOTTED" }),
       shape   (p, id::shape, { "HARD", "SOFT", "SWELL", "DECAY" }),
       freeze  (p, id::freeze,  "FREEZE"),
       reverse (p, id::reverse, "REVERSE"),
       random  (p, id::random,  "RANDOM"),
+      rateFree (p, id::rateFree, "FREE"),
       pattern (p),
       patOn   (p, id::patOn, "ON"),
       patLen  (p, id::patLen),
       patDest (p, id::patDest),
-      patDepth (p, id::patDepth, "Depth"),
+      patDepth (p, id::patDepth, "Depth", dPatDepth),
       inFader  (p, id::inGain,  "IN"),
       mixFader (p, id::mix,     "MIX", dMix),
       outFader (p, id::outGain, "OUT")
@@ -44,8 +46,12 @@ MainPanel::MainPanel (StutterProcessor& p)
     for (juce::Component* c : { (juce::Component*) &rate, (juce::Component*) &refresh, (juce::Component*) &smooth,
                                 (juce::Component*) &chaos, (juce::Component*) &feel, (juce::Component*) &shape,
                                 (juce::Component*) &freeze, (juce::Component*) &reverse, (juce::Component*) &random,
-                                (juce::Component*) &inMeter, (juce::Component*) &outMeter })
+                                (juce::Component*) &inMeter, (juce::Component*) &outMeter,
+                                (juce::Component*) &rateHz, (juce::Component*) &rateFree })
         addAndMakeVisible (c);
+    rateHz.setTooltip ("Velocidad libre en Hz (0.01 a 80 Hz), sin amarrarse al tempo");
+    rateFree.setTooltip ("FREE: la velocidad va en Hz (0.01 - 80 Hz) en vez de notas 1/128 ... 4 compases");
+    rateFree.onClick = [this] { updateFreeVisibility(); };
 
     rate.setTooltip ("Velocidad del stutter: de 1/128 (lo más rápido) a 4 compases");
     refresh.setTooltip ("Cada cuánto agarra audio nuevo para repetir");
@@ -75,7 +81,7 @@ MainPanel::MainPanel (StutterProcessor& p)
     shapesBtn.onClick = [this] { pattern.showShapesMenu(); };
     shapesBtn.setTooltip ("Formas listas para el patrón");
     patOn.setTooltip ("Activa el ritmo dibujado");
-    patDest.setTooltip ("Qué controla el dibujo. Mix (Stutter) = cuándo suena el stutter");
+    patDest.setTooltip ("Qué controla el dibujo. Volume = recorta el volumen como ShaperBox. Mix (Stutter) = cuándo entra el stutter");
     patLen.setTooltip ("Largo del patrón");
     pattern.setTooltip ("Clic: agrega punto · Arrastra: mueve · Doble clic: borra · Rombo: curva · Clic derecho: formas");
 
@@ -98,13 +104,34 @@ MainPanel::MainPanel (StutterProcessor& p)
         lfoShape[l] = std::make_unique<Choice> (p, id::lfoShape (l));
         lfoDest[l]  = std::make_unique<Choice> (p, id::lfoDest (l));
         lfoDepth[l] = std::make_unique<Knob> (p, id::lfoDepth (l), "Depth");
+        lfoDest2[l]  = std::make_unique<Choice> (p, id::lfoDest2 (l));
+        lfoDepth2[l] = std::make_unique<Knob> (p, id::lfoDepth2 (l), "Depth 2");
+        lfoDepth2[l]->setBipolar();
+        lfoDest2[l]->setTooltip ("Segundo destino del mismo LFO (con su propio Depth)");
+        lfoDepth2[l]->setTooltip ("Cuánto modula el segundo destino (+ o -)");
+        addAndMakeVisible (*lfoDest2[l]);
+        addAndMakeVisible (*lfoDepth2[l]);
         for (juce::Component* c : { (juce::Component*) lfoRate[l].get(), (juce::Component*) lfoShape[l].get(),
                                     (juce::Component*) lfoDest[l].get(), (juce::Component*) lfoDepth[l].get(),
                                     (juce::Component*) &lfoTrace[l] })
             addAndMakeVisible (c);
-        lfoDest[l]->setTooltip ("A dónde manda el LFO: velocidad, suavidad, filtros, brillo, exciter, volumen, paneo...");
+        lfoDest[l]->setTooltip ("A dónde manda el LFO: velocidad, refresh, chaos, efectos, volumen, paneo, el otro LFO...");
         lfoDepth[l]->setTooltip ("Cuánto modula (+ o -)");
         lfoDepth[l]->setBipolar();
+
+        lfoFree[l] = std::make_unique<Toggle> (p, id::lfoFree (l), "FREE");
+        lfoFree[l]->setTooltip ("FREE: el LFO va en Hz (0.01 - 80 Hz) en vez de amarrado al tempo");
+        lfoFree[l]->onClick = [this] { updateFreeVisibility(); };
+        addAndMakeVisible (*lfoFree[l]);
+
+        lfoHz[l].setSliderStyle (juce::Slider::LinearBar);
+        lfoHz[l].setTextBoxStyle (juce::Slider::TextBoxLeft, false, 0, 0);
+        lfoHz[l].setColour (juce::Slider::trackColourId, col::gold.withAlpha (0.35f));
+        lfoHz[l].setColour (juce::Slider::textBoxTextColourId, col::text);
+        lfoHz[l].setColour (juce::Slider::textBoxOutlineColourId, col::border);
+        lfoHz[l].setTooltip ("Velocidad del LFO en Hz: arrastra o doble clic para escribir");
+        addAndMakeVisible (lfoHz[l]);
+        lfoHzAtt[l] = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment> (p.apvts, id::lfoHz (l), lfoHz[l]);
     }
 
     // ---- footer ------------------------------------------------------------
@@ -113,6 +140,7 @@ MainPanel::MainPanel (StutterProcessor& p)
     addAndMakeVisible (outFader);
 
     updateSlotLabels();
+    updateFreeVisibility();
     setSize (W, H);
     startTimerHz (30);
 }
@@ -133,6 +161,8 @@ void MainPanel::resized()
     inMeter.setBounds (28, 84, 10, 188);
     outMeter.setBounds (1002, 84, 10, 188);
     rate.setBounds (48, 70, 190, 176);
+    rateHz.setBounds (48, 70, 190, 176);
+    rateFree.setBounds (188, 70, 52, 20);
     feel.setBounds (44, 252, 200, 26);
     refresh.setBounds (802, 70, 190, 176);
 
@@ -158,30 +188,35 @@ void MainPanel::resized()
     pattern.setBounds (212, 310, 802, 164);
 
     // fx slots + lfos
+    const int rowY = 492, rowH = 200;
     for (int s = 0; s < 3; ++s)
     {
-        slotR[s] = { 16 + s * 194, 492, 186, 148 };
+        slotR[s] = { 16 + s * 194, rowY, 186, rowH };
         const int x = slotR[s].getX(), y = slotR[s].getY();
         slotType[s]->setBounds (x + 50, y + 8, 128, 24);
-        slotA[s]->setBounds (x + 10, y + 40, 80, 100);
-        slotMix[s]->setBounds (x + 96, y + 40, 80, 100);
+        slotA[s]->setBounds (x + 8, y + 52, 84, 124);
+        slotMix[s]->setBounds (x + 94, y + 52, 84, 124);
     }
     for (int l = 0; l < 2; ++l)
     {
-        lfoR[l] = { 598 + l * 217, 492, 209, 148 };
+        lfoR[l] = { 598 + l * 217, rowY, 209, rowH };
         const int x = lfoR[l].getX(), y = lfoR[l].getY();
         lfoDest[l]->setBounds (x + 58, y + 8, 143, 24);
-        lfoTrace[l].setBounds (x + 10, y + 38, 189, 32);
-        lfoRate[l]->setBounds (x + 10, y + 78, 112, 24);
-        lfoShape[l]->setBounds (x + 10, y + 110, 112, 24);
-        lfoDepth[l]->setBounds (x + 126, y + 72, 76, 72);
+        lfoTrace[l].setBounds (x + 10, y + 38, 189, 28);
+        lfoRate[l]->setBounds (x + 10, y + 74, 70, 24);
+        lfoHz[l].setBounds (x + 10, y + 74, 70, 24);
+        lfoFree[l]->setBounds (x + 83, y + 74, 40, 24);
+        lfoShape[l]->setBounds (x + 10, y + 104, 113, 24);
+        lfoDepth[l]->setBounds (x + 128, y + 68, 74, 66);
+        lfoDest2[l]->setBounds (x + 10, y + 160, 113, 24);
+        lfoDepth2[l]->setBounds (x + 128, y + 134, 74, 64);
     }
 
     // footer
-    footR = { 16, 648, 1008, 44 };
-    inFader.setBounds (32, 656, 290, 28);
-    mixFader.setBounds (375, 656, 290, 28);
-    outFader.setBounds (718, 656, 290, 28);
+    footR = { 16, 700, 1008, 44 };
+    inFader.setBounds (32, 708, 290, 28);
+    mixFader.setBounds (375, 708, 290, 28);
+    outFader.setBounds (718, 708, 290, 28);
 }
 
 void MainPanel::paint (juce::Graphics& g)
@@ -247,7 +282,13 @@ void MainPanel::paint (juce::Graphics& g)
 
     panel (patR, "PATTERN");
     for (int s = 0; s < 3; ++s) panel (slotR[s], "FX " + juce::String (s + 1));
-    for (int l = 0; l < 2; ++l) panel (lfoR[l], "LFO " + juce::String (l + 1));
+    for (int l = 0; l < 2; ++l)
+    {
+        panel (lfoR[l], "LFO " + juce::String (l + 1));
+        g.setColour (col::dim);
+        g.setFont (font (10.0f, true));
+        g.drawText ("DESTINO 2", lfoR[l].getX() + 10, lfoR[l].getY() + 144, 113, 14, juce::Justification::left);
+    }
     panel (footR, {});
 
     g.setColour (col::dim.withAlpha (0.7f));
@@ -263,15 +304,16 @@ void MainPanel::timerCallback()
 
     for (int l = 0; l < 2; ++l)
     {
-        lfoTrace[l].active = lfoDest[l]->getSelectedItemIndex() > 0
-                             && std::abs ((float) lfoDepth[l]->slider.getValue()) > 1.0e-4f;
+        lfoTrace[l].active = (lfoDest[l]->getSelectedItemIndex() > 0 && std::abs ((float) lfoDepth[l]->slider.getValue()) > 1.0e-4f)
+                          || (lfoDest2[l]->getSelectedItemIndex() > 0 && std::abs ((float) lfoDepth2[l]->slider.getValue()) > 1.0e-4f);
         lfoTrace[l].push (proc.lfoOut[l].load());
     }
 
     const float ph = proc.patternPhase.load();
     if (std::abs (ph - pattern.playhead) > 1.0e-4f) { pattern.playhead = ph; pattern.repaint(); }
 
-    rate.updateMod(); smooth.updateMod(); mixFader.updateMod();
+    rate.updateMod(); rateHz.updateMod(); smooth.updateMod(); mixFader.updateMod();
+    refresh.updateMod(); chaos.updateMod(); patDepth.updateMod();
     for (int s = 0; s < 3; ++s) { slotA[s]->updateMod(); slotMix[s]->updateMod(); }
 
     // big rate knob shows the rate actually playing (after modulation) + feel
@@ -282,6 +324,10 @@ void MainPanel::timerCallback()
         juce::String t = rateNames[juce::jlimit (0, numRates - 1, idx)];
         if (feelIdx == 1) t << "T"; else if (feelIdx == 2) t << "D";
         rate.setOverrideText (t);
+        if (proc.modActive[dRate].load())
+            rateHz.setOverrideText (hzText (proc.activeRateHz.load()));
+        else
+            rateHz.setOverrideText ({});
     }
 
     if (proc.stateVersion.load() != lastStateVersion)
@@ -294,8 +340,21 @@ void MainPanel::timerCallback()
         refreshPresetBox();
         updateSlotLabels();
     }
+    updateFreeVisibility();
 
     repaint (830, 10, 200, 36); // tempo readout
+}
+
+void MainPanel::updateFreeVisibility()
+{
+    const bool rf = proc.apvts.getRawParameterValue (id::rateFree)->load() > 0.5f;
+    rate.setVisible (! rf); rateHz.setVisible (rf);
+    feel.setEnabled (! rf); feel.setAlpha (rf ? 0.35f : 1.0f);
+    for (int l = 0; l < 2; ++l)
+    {
+        const bool lf = proc.apvts.getRawParameterValue (id::lfoFree (l))->load() > 0.5f;
+        lfoRate[l]->setVisible (! lf); lfoHz[l].setVisible (lf);
+    }
 }
 
 void MainPanel::updateSlotLabels()

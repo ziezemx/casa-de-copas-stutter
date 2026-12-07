@@ -330,7 +330,14 @@ namespace ccs::ui
             commit();
         }
 
-        void commit() { proc.setPattern (pts); repaint(); }
+        void commit()
+        {
+            proc.setPattern (pts);
+            // drawing something means you want to hear it: switch the pattern on
+            if (auto* on = proc.apvts.getParameter (id::patOn); on != nullptr && on->getValue() < 0.5f)
+                on->setValueNotifyingHost (1.0f);
+            repaint();
+        }
 
         StutterProcessor& proc;
         patterns::Pts pts;

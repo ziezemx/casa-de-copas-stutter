@@ -61,6 +61,8 @@ public:
     std::atomic<float> hostBpm { 120 };
     std::atomic<bool>  hostPlaying { false };
     std::atomic<int>   activeRateIndex { 3 };
+    std::atomic<float> activeRateHz { 8.0f };
+    std::atomic<float> activeLfoHz[2] {};
     std::atomic<float> stutterPhase { 0 };
     std::atomic<int>   uiGrid { 16 };                 // pattern editor grid (saved with the session)
 
@@ -73,9 +75,10 @@ private:
     struct P
     {
         std::atomic<float> *rate, *feel, *refresh, *freeze, *reverse, *random, *chaos, *smooth, *shape,
-                           *inGain, *mix, *outGain, *patOn, *patLen, *patDest, *patDepth;
+                           *inGain, *mix, *outGain, *patOn, *patLen, *patDest, *patDepth, *rateFree, *rateHz;
         std::atomic<float> *slotType[3], *slotA[3], *slotMix[3];
-        std::atomic<float> *lfoRate[2], *lfoShape[2], *lfoDepth[2], *lfoDest[2];
+        std::atomic<float> *lfoRate[2], *lfoShape[2], *lfoDepth[2], *lfoDest[2], *lfoFree[2], *lfoHz[2],
+                           *lfoDest2[2], *lfoDepth2[2];
     } p {};
 
     ccs::StutterEngine engine;
@@ -93,6 +96,11 @@ private:
 
     // per-sample smoothed controls
     float mixS = 1, volS = 1, panS = 0.5f, skipS = 1, inGainS = 1;
+
+    // modulation state carried between control chunks
+    float prevVal[ccs::numDests] {};       // last chunk's modulated values (feeds LFO rate/depth -> no feedback loops)
+    bool  prevValid = false;
+    double lfoCyc[2] { 0.0, 0.0 };         // LFO cycle position (free-running only while its rate is modulated)
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (StutterProcessor)
 };

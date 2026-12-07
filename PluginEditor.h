@@ -7,7 +7,7 @@ namespace ccs::ui
     class MainPanel : public juce::Component, private juce::Timer
     {
     public:
-        static constexpr int W = 1040, H = 700;
+        static constexpr int W = 1040, H = 752;
         explicit MainPanel (StutterProcessor&);
         ~MainPanel() override;
 
@@ -18,6 +18,7 @@ namespace ccs::ui
         void timerCallback() override;
         void refreshPresetBox();
         void updateSlotLabels();
+        void updateFreeVisibility();
         void stepPreset (int delta);
         void savePreset();
 
@@ -30,7 +31,8 @@ namespace ccs::ui
         std::unique_ptr<juce::FileChooser> chooser;
 
         // core
-        Knob rate, refresh, smooth, chaos;
+        Knob rate, rateHz, refresh, smooth, chaos;
+        Toggle rateFree;
         Segmented feel, shape;
         Toggle freeze, reverse, random;
         Meter inMeter, outMeter;
@@ -48,8 +50,11 @@ namespace ccs::ui
         std::unique_ptr<Knob> slotA[3], slotMix[3];
 
         // lfos
-        std::unique_ptr<Choice> lfoRate[2], lfoShape[2], lfoDest[2];
-        std::unique_ptr<Knob> lfoDepth[2];
+        std::unique_ptr<Choice> lfoRate[2], lfoShape[2], lfoDest[2], lfoDest2[2];
+        std::unique_ptr<Knob> lfoDepth[2], lfoDepth2[2];
+        std::unique_ptr<Toggle> lfoFree[2];
+        juce::Slider lfoHz[2];
+        std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment> lfoHzAtt[2];
         LfoTrace lfoTrace[2];
 
         // footer

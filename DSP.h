@@ -41,6 +41,7 @@ namespace ccs
             double feel         = 1.0;
             float  smooth       = 0.1f;
             int    shape        = 0;
+            bool   freeRate     = false;   // slice set in Hz instead of a note value
         };
 
         struct SampleOut { float l, r; int repeat; float phase; bool skip; };
@@ -93,7 +94,9 @@ namespace ccs
             }
 
             // rate / reverse changed (knob, LFO, random) -> crossfade to the new loop length
-            if (std::abs (wantedSlice() - cur.slice) > 1.0e-9 || wantedReverse() != cur.rev)
+            // (free Hz rates glide continuously: only re-trigger on a >2% change so sweeps stay smooth)
+            const double sliceTol = st.freeRate ? 0.02 * cur.slice : 1.0e-9;
+            if (std::abs (wantedSlice() - cur.slice) > sliceTol || wantedReverse() != cur.rev)
             {
                 Voice v = cur;
                 v.slice = wantedSlice();
@@ -209,8 +212,13 @@ namespace ccs
                 // pick a nearby rate; more chaos -> wider jumps
                 const int span = 1 + (int) std::round (c * 4.0f);
                 const int off = (int) std::floor (hash01 (refreshIndex, 23) * (float) (2 * span + 1)) - span;
-                const int idx = juce::jlimit (0, numRates - 1, st.rateIndex + off);
-                cycleSlice = rateBeats[idx] * st.feel;
+                if (st.freeRate)
+                    cycleSlice = st.sliceBeats * std::pow (2.0, (double) off);   // octaves around the Hz rate
+                else
+                {
+                    const int idx = juce::jlimit (0, numRates - 1, st.rateIndex + off);
+                    cycleSlice = rateBeats[idx] * st.feel;
+                }
             }
             cycleReverse = hash01 (refreshIndex, 37) < 0.3f * c;
             cycleSkip    = hash01 (refreshIndex, 53) < 0.25f * c;
@@ -220,6 +228,9 @@ namespace ccs
         float envelope (float p, float sliceSamples) const
         {
             const float declick = juce::jmin (0.5f, 48.0f / sliceSamples);  // ~1 ms min fades
+            // very long slices (slow free rates): fades never longer than ~0.5 s
+            const float maxF = juce::jmax (declick, juce::jmin (1.0f, (float) (0.5 * sr) / sliceSamples));
+            auto cap = [maxF] (float f) { return juce::jmin (f, maxF); };
             const float s = st.smooth;
             auto cosRamp = [] (float x) { return 0.5f - 0.5f * std::cos (juce::MathConstants<float>::pi * juce::jlimit (0.0f, 1.0f, x)); };
 
@@ -227,24 +238,24 @@ namespace ccs
             {
                 case 1: // Soft: symmetric raised-cosine fades
                 {
-                    const float f = juce::jmax (declick, 0.5f * (0.15f + 0.85f * s));
+                    const float f = cap (juce::jmax (declick, 0.5f * (0.15f + 0.85f * s)));
                     return cosRamp (p / f) * cosRamp ((1.0f - p) / f);
                 }
                 case 2: // Swell: slow attack, quick release (reverse-ish)
                 {
-                    const float a = juce::jmax (declick, 0.25f + 0.73f * s);
+                    const float a = cap (juce::jmax (declick, 0.25f + 0.73f * s));
                     const float r = juce::jmax (declick, 0.02f);
                     return cosRamp (p / a) * cosRamp ((1.0f - p) / r);
                 }
                 case 3: // Decay: plucky, exponential tail
                 {
-                    const float k = 1.0f + 7.0f * (1.0f - s);
+                    const float k = (1.0f + 7.0f * (1.0f - s)) * juce::jmax (1.0f, 0.5f / maxF * 0.25f);
                     const float tail = std::exp (-k * p);
                     return juce::jmin (1.0f, p / declick) * tail * juce::jmin (1.0f, (1.0f - p) / declick);
                 }
                 default: // Hard: linear fades grow with Smooth
                 {
-                    const float f = juce::jmax (declick, 0.45f * s);
+                    const float f = cap (juce::jmax (declick, 0.45f * s));
                     return juce::jmin (1.0f, p / f) * juce::jmin (1.0f, (1.0f - p) / f);
                 }
             }
@@ -353,7 +364,7 @@ namespace ccs
             {
                 case fxGate:
                 {
-                    const float thr = juce::Decibels::decibelsToGain (-60.0f + 60.0f * knobS);
+                    const float thr = juce::Decibels::decibelsToGain (-60.0f + 42.0f * knobS);   // -60 .. -18 dB, never mutes normal material
                     const float lvl = juce::jmax (std::abs (l), std::abs (r));
                     env[0] = lvl > env[0] ? lvl + (env[0] - lvl) * 0.5f
                                           : lvl + (env[0] - lvl) * 0.9995f;
@@ -374,7 +385,10 @@ namespace ccs
                 }
                 case fxFade:
                 {
-                    const float target = std::pow (1.0f - 0.8f * knobS, (float) juce::jmin (repeat, 64));
+                    // each repeat gets quieter, down to a floor so the stutter never disappears
+                    const float floorG = 0.12f + 0.88f * (1.0f - knobS) * (1.0f - knobS);
+                    const float decay  = std::pow (1.0f - 0.8f * knobS, (float) juce::jmin (repeat, 64));
+                    const float target = floorG + (1.0f - floorG) * decay;
                     fxGain += (target - fxGain) * 0.01f;
                     yl *= fxGain; yr *= fxGain;
                     break;
@@ -426,6 +440,11 @@ namespace ccs
                 default: break;
             }
 
+            if (! std::isfinite (yl) || ! std::isfinite (yr))   // filter blew up: reset, pass dry
+            {
+                svf.reset(); svf2.reset(); tone.reset(); gateGain = 1; fxGain = 1;
+                return;
+            }
             l += mixS * (yl - l);
             r += mixS * (yr - r);
         }

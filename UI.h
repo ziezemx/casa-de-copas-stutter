@@ -119,9 +119,19 @@ namespace ccs::ui
         }
 
         void drawLinearSlider (juce::Graphics& g, int x, int y, int w, int h, float sliderPos, float, float,
-                               juce::Slider::SliderStyle, juce::Slider& s) override
+                               juce::Slider::SliderStyle style, juce::Slider& s) override
         {
             auto b = juce::Rectangle<float> ((float) x, (float) y, (float) w, (float) h);
+            if (style == juce::Slider::LinearBar)   // compact value box (LFO Hz)
+            {
+                g.setColour (col::bg);
+                g.fillRoundedRectangle (b, 5.0f);
+                g.setColour (col::gold.withAlpha (0.28f));
+                g.fillRoundedRectangle (b.withRight (juce::jmax (b.getX() + 2.0f, sliderPos)), 5.0f);
+                g.setColour (col::border);
+                g.drawRoundedRectangle (b.reduced (0.5f), 5.0f, 1.0f);
+                return;
+            }
             auto track = b.withSizeKeepingCentre (b.getWidth(), 6.0f);
             g.setColour (col::border);
             g.fillRoundedRectangle (track, 3.0f);

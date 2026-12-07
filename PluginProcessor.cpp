@@ -22,6 +22,7 @@ StutterProcessor::StutterProcessor()
     p.inGain = get (id::inGain);   p.mix = get (id::mix);         p.outGain = get (id::outGain);
     p.patOn = get (id::patOn);     p.patLen = get (id::patLen);   p.patDest = get (id::patDest);
     p.patDepth = get (id::patDepth);
+    p.rateFree = get (id::rateFree); p.rateHz = get (id::rateHz);
     for (int s = 0; s < 3; ++s)
     {
         p.slotType[s] = get (id::slotType (s));
@@ -34,6 +35,10 @@ StutterProcessor::StutterProcessor()
         p.lfoShape[l] = get (id::lfoShape (l));
         p.lfoDepth[l] = get (id::lfoDepth (l));
         p.lfoDest[l]  = get (id::lfoDest (l));
+        p.lfoFree[l]  = get (id::lfoFree (l));
+        p.lfoHz[l]    = get (id::lfoHz (l));
+        p.lfoDest2[l] = get (id::lfoDest2 (l));
+        p.lfoDepth2[l]= get (id::lfoDepth2 (l));
     }
 
     factory = makeFactoryPresets();
@@ -57,6 +62,7 @@ void StutterProcessor::prepareToPlay (double sampleRate, int)
     internalPpq = expectedPpq = 0.0;
     wasPlaying = false;
     mixS = p.mix->load(); volS = 1; panS = 0.5f; skipS = 1;
+    prevValid = false; lfoCyc[0] = lfoCyc[1] = 0.0;
     inGainS = juce::Decibels::decibelsToGain (p.inGain->load());
 }
 
@@ -126,23 +132,56 @@ void StutterProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mid
         slotA[s]    = p.slotA[s]->load();
         slotMix[s]  = p.slotMix[s]->load();
     }
-    int lfoDest[2], lfoShape[2]; float lfoDepth[2]; double lfoBeats[2];
+    int lfoDest[2][2], lfoShape[2]; float lfoDepth[2][2]; bool lfoFree[2];
     for (int l = 0; l < 2; ++l)
     {
-        lfoDest[l]  = (int) p.lfoDest[l]->load();
-        lfoShape[l] = (int) p.lfoShape[l]->load();
-        lfoDepth[l] = p.lfoDepth[l]->load();
-        lfoBeats[l] = lfoRateBeats[juce::jlimit (0, 8, (int) p.lfoRate[l]->load())];
+        lfoDest[l][0]  = (int) p.lfoDest[l]->load();
+        lfoDest[l][1]  = (int) p.lfoDest2[l]->load();
+        lfoDepth[l][0] = p.lfoDepth[l]->load();
+        lfoDepth[l][1] = p.lfoDepth2[l]->load();
+        lfoShape[l]    = (int) p.lfoShape[l]->load();
+        lfoFree[l]     = p.lfoFree[l]->load() > 0.5f;
     }
+    const bool  rateFree = p.rateFree->load() > 0.5f;
+    const int   refreshIdxBase = juce::jlimit (0, numRates - 1, (int) p.refresh->load());
+
+    // which destinations are targeted at all (pattern or any LFO slot)
+    auto targeted = [&] (int d)
+    {
+        if (patOn && patDest == d) return true;
+        for (int l = 0; l < 2; ++l)
+            for (int k = 0; k < 2; ++k)
+                if (lfoDest[l][k] == d && std::abs (lfoDepth[l][k]) > 1.0e-4f) return true;
+        return false;
+    };
+    bool lfoRateModded[2]  { targeted (dLfo1Rate),  targeted (dLfo2Rate) };
+    bool lfoDepthModded[2] { targeted (dLfo1Depth), targeted (dLfo2Depth) };
 
     float base[numDests];
     base[dOff] = 0.0f;
-    base[dRate] = (float) rateIdxBase / (float) (numRates - 1);
+    base[dRate] = rateFree ? hzToNorm (p.rateHz->load()) : (float) rateIdxBase / (float) (numRates - 1);
     base[dSmooth] = p.smooth->load();
     base[dMix] = p.mix->load();
     for (int s = 0; s < 3; ++s) { base[dSlot1A + s] = slotA[s]; base[dSlot1Mix + s] = slotMix[s]; }
     base[dVolume] = 1.0f;
     base[dPan] = 0.5f;
+    base[dRefresh] = (float) refreshIdxBase / (float) (numRates - 1);
+    base[dChaos] = chaos;
+    base[dPatDepth] = patDepth;
+    for (int l = 0; l < 2; ++l)
+    {
+        base[dLfo1Rate + 2 * l] = lfoFree[l] ? hzToNorm (p.lfoHz[l]->load())
+                                             : (float) juce::jlimit (0, 8, (int) p.lfoRate[l]->load()) / 8.0f;
+        base[dLfo1Depth + 2 * l] = 0.5f;    // 0.5 = depth x1, 0 = x0, 1 = x2
+    }
+    if (! prevValid) { std::copy (base, base + numDests, prevVal); prevValid = true; }
+
+    // LFO cycle length in beats from a (possibly modulated) normalised rate
+    auto lfoBeatsFor = [&] (int l, float norm) -> double
+    {
+        if (lfoFree[l]) return (bpm / 60.0) / (double) normToHz (norm);
+        return lfoRateBeats[juce::jlimit (0, 8, juce::roundToInt (norm * 8.0f))];
+    };
 
     float* L = buffer.getWritePointer (0);
     float* R = numOut > 1 && numIn > 1 ? buffer.getWritePointer (1) : nullptr;
@@ -155,45 +194,82 @@ void StutterProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mid
         const int len = juce::jmin (chunk, n - start);
         const double ppq0 = blockPpq + (double) start * beatsPerSample;
 
-        // ---- modulation: base -> drawn pattern -> LFOs ----------------------
+        // ---- modulation ---------------------------------------------------------
+        // 1) LFO raw values. LFO rate/depth use last chunk's modulated values,
+        //    so LFOs can modulate each other without feedback loops.
         float val[numDests];
         bool active[numDests] {};
         std::copy (base, base + numDests, val);
 
+        float lv[2], depthScale[2];
+        for (int l = 0; l < 2; ++l)
+        {
+            const float rateNorm = lfoRateModded[l] ? prevVal[dLfo1Rate + 2 * l] : base[dLfo1Rate + 2 * l];
+            const double beats = juce::jmax (1.0e-4, lfoBeatsFor (l, rateNorm));
+            if (lfoRateModded[l])
+                lfoCyc[l] += (double) len * beatsPerSample / beats;  // glide, no phase jumps
+            else
+                lfoCyc[l] = ppq0 / beats;                            // locked to the song position
+            lv[l] = lfoValue (lfoShape[l], lfoCyc[l], 1.0, 101u + 77u * (uint32_t) l);
+            lfoOut[l] = lv[l];
+            activeLfoHz[l] = (float) ((bpm / 60.0) / beats);
+            depthScale[l] = lfoDepthModded[l] ? 2.0f * prevVal[dLfo1Depth + 2 * l] : 1.0f;
+        }
+
+        auto lfoSum = [&] (int d)
+        {
+            float sum = 0.0f;
+            for (int l = 0; l < 2; ++l)
+                for (int k = 0; k < 2; ++k)
+                    if (lfoDest[l][k] == d) sum += lfoDepth[l][k] * depthScale[l] * lv[l];
+            return sum;
+        };
+
+        // 2) drawn pattern (its depth can be moved by the LFOs)
         if (patOn)
         {
             const double ph = floorMod (ppq0, patBeats) / patBeats;
             patternPhase = (float) ph;
-            if (patDest != dOff)
+            if (patDest != dOff && patDest != dPatDepth)
             {
+                const float depthNow = juce::jlimit (0.0f, 1.0f, patDepth + lfoSum (dPatDepth));
                 const float pv = patternTable.lookup (ph);
-                val[patDest] = base[patDest] + patDepth * (pv - base[patDest]);
+                val[patDest] = base[patDest] + depthNow * (pv - base[patDest]);
                 active[patDest] = true;
             }
         }
         else patternPhase = -1.0f;
 
+        // 3) LFOs on top
         for (int l = 0; l < 2; ++l)
-        {
-            const float lv = lfoValue (lfoShape[l], ppq0, lfoBeats[l], 101u + 77u * (uint32_t) l);
-            lfoOut[l] = lv;
-            if (lfoDest[l] != dOff && std::abs (lfoDepth[l]) > 1.0e-4f)
+            for (int k = 0; k < 2; ++k)
             {
-                val[lfoDest[l]] += lfoDepth[l] * lv;
-                active[lfoDest[l]] = true;
+                const int d = lfoDest[l][k];
+                const float dep = lfoDepth[l][k] * depthScale[l];
+                if (d != dOff && std::abs (dep) > 1.0e-4f)
+                {
+                    val[d] += dep * lv[l];
+                    active[d] = true;
+                }
             }
-        }
         for (int d = 0; d < numDests; ++d)
             val[d] = juce::jlimit (0.0f, 1.0f, val[d]);
+        std::copy (val, val + numDests, prevVal);
 
         // ---- apply ------------------------------------------------------------
-        const int ri = juce::jlimit (0, numRates - 1, juce::roundToInt (val[dRate] * (float) (numRates - 1)));
+        const int ri = rateFree ? juce::jlimit (0, numRates - 1, rateIdxBase)
+                                : juce::jlimit (0, numRates - 1, juce::roundToInt (val[dRate] * (float) (numRates - 1)));
+        const float rateHzNow = normToHz (val[dRate]);
         StutterEngine::Settings st;
         st.rateIndex = ri;
         st.feel = feelF;
-        st.sliceBeats = rateBeats[ri] * feelF;
-        st.refreshBeats = refreshB;
-        st.freeze = freeze; st.reverse = reverse; st.random = random; st.chaos = chaos;
+        st.freeRate = rateFree;
+        st.sliceBeats = rateFree ? (bpm / 60.0) / (double) rateHzNow
+                                 : rateBeats[ri] * feelF;
+        st.refreshBeats = active[dRefresh]
+                            ? rateBeats[juce::jlimit (0, numRates - 1, juce::roundToInt (val[dRefresh] * (float) (numRates - 1)))]
+                            : refreshB;
+        st.freeze = freeze; st.reverse = reverse; st.random = random; st.chaos = val[dChaos];
         st.smooth = val[dSmooth]; st.shape = shape;
         engine.setSettings (st);
 
@@ -244,6 +320,7 @@ void StutterProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mid
         if (start + len >= n)
         {
             activeRateIndex = ri;
+            activeRateHz = rateFree ? rateHzNow : (float) ((bpm / 60.0) / (rateBeats[ri] * feelF));
             for (int d = 0; d < numDests; ++d) { modNorm[d] = val[d]; modActive[d] = active[d]; }
         }
     }

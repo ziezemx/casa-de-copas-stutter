@@ -37,12 +37,16 @@ namespace ccs
     inline constexpr double patLenBeats[] { 2.0, 4.0, 8.0, 16.0 };
 
     // ---- Modulation destinations ----------------------------------------
+    // NOTE: only ever append to this list (the index is saved in sessions/presets)
     enum Dest { dOff = 0, dRate, dSmooth, dMix, dSlot1A, dSlot2A, dSlot3A,
-                dSlot1Mix, dSlot2Mix, dSlot3Mix, dVolume, dPan, numDests };
+                dSlot1Mix, dSlot2Mix, dSlot3Mix, dVolume, dPan,
+                dRefresh, dChaos, dPatDepth, dLfo1Rate, dLfo1Depth, dLfo2Rate, dLfo2Depth, numDests };
     inline const juce::StringArray destNames { "Off", "Stutter Rate", "Smooth", "Mix (Stutter)",
                                                "FX 1 Knob", "FX 2 Knob", "FX 3 Knob",
                                                "FX 1 Mix", "FX 2 Mix", "FX 3 Mix",
-                                               "Volume", "Pan" };
+                                               "Volume", "Pan",
+                                               "Refresh", "Chaos", "Pattern Depth",
+                                               "LFO 1 Rate", "LFO 1 Depth", "LFO 2 Rate", "LFO 2 Depth" };
 
     // ---- IDs --------------------------------------------------------------
     namespace id
@@ -53,7 +57,8 @@ namespace ccs
                                   smooth  = "smooth",  shape  = "shape",
                                   inGain  = "inGain",  mix    = "mix",    outGain = "outGain",
                                   patOn   = "patOn",   patLen = "patLen", patDest = "patDest",
-                                  patDepth = "patDepth";
+                                  patDepth = "patDepth",
+                                  rateFree = "rateFree", rateHz = "rateHz";
 
         inline juce::String slotType (int s) { return "fx" + juce::String (s + 1) + "Type"; }
         inline juce::String slotA    (int s) { return "fx" + juce::String (s + 1) + "A"; }
@@ -63,6 +68,19 @@ namespace ccs
         inline juce::String lfoShape (int l) { return "lfo" + juce::String (l + 1) + "Shape"; }
         inline juce::String lfoDepth (int l) { return "lfo" + juce::String (l + 1) + "Depth"; }
         inline juce::String lfoDest  (int l) { return "lfo" + juce::String (l + 1) + "Dest"; }
+        inline juce::String lfoDest2 (int l) { return "lfo" + juce::String (l + 1) + "Dest2"; }
+        inline juce::String lfoDepth2(int l) { return "lfo" + juce::String (l + 1) + "Depth2"; }
+        inline juce::String lfoFree  (int l) { return "lfo" + juce::String (l + 1) + "Free"; }
+        inline juce::String lfoHz    (int l) { return "lfo" + juce::String (l + 1) + "Hz"; }
+    }
+
+    // ---- Free rate (Hz), log scale 0.01 .. 80 Hz ----------------------------
+    inline constexpr float minHz = 0.01f, maxHz = 80.0f;
+    inline float hzToNorm (float hz) { return std::log (juce::jlimit (minHz, maxHz, hz) / minHz) / std::log (maxHz / minHz); }
+    inline float normToHz (float n)  { return minHz * std::pow (maxHz / minHz, juce::jlimit (0.0f, 1.0f, n)); }
+    inline juce::String hzText (float hz)
+    {
+        return hz < 1.0f ? juce::String (hz, 2) + " Hz" : (hz < 10.0f ? juce::String (hz, 1) + " Hz" : juce::String (juce::roundToInt (hz)) + " Hz");
     }
 
     inline juce::AudioProcessorValueTreeState::ParameterLayout createLayout()
@@ -96,6 +114,18 @@ namespace ccs
                 ParameterID { pid, v }, name, NormalisableRange<float> (-24.0f, 12.0f, 0.1f), 0.0f,
                 AudioParameterFloatAttributes().withLabel ("dB").withStringFromValueFunction (
                     [] (float x, int) { return String (x, 1) + " dB"; })));
+        };
+
+        auto hz = [&] (const String& pid, const String& name, float def)
+        {
+            NormalisableRange<float> r (minHz, maxHz,
+                [] (float, float, float n) { return normToHz (n); },
+                [] (float, float, float v) { return hzToNorm (v); });
+            l.add (std::make_unique<AudioParameterFloat> (
+                ParameterID { pid, v }, name, r, def,
+                AudioParameterFloatAttributes().withLabel ("Hz").withStringFromValueFunction (
+                    [] (float x, int) { return hzText (x); })
+                    .withValueFromStringFunction ([] (const String& t) { return t.getFloatValue(); })));
         };
 
         auto toggle = [&] (const String& pid, const String& name, bool def)
@@ -134,8 +164,19 @@ namespace ccs
         // Pattern (drawn rhythm)
         toggle (id::patOn,    "Pattern On", false);
         choice (id::patLen,   "Pattern Length", patLenNames, 1);
-        choice (id::patDest,  "Pattern Dest",   destNames, dMix);
+        choice (id::patDest,  "Pattern Dest",   destNames, dVolume);
         pct    (id::patDepth, "Pattern Depth",  1.0f);
+
+        // Free rates (Hz instead of note values)
+        toggle (id::rateFree, "Stutter Free", false);
+        hz     (id::rateHz,   "Stutter Hz", 8.0f);
+        for (int i = 0; i < 2; ++i)
+        {
+            toggle (id::lfoFree (i), "LFO " + String (i + 1) + " Free", false);
+            choice (id::lfoDest2 (i), "LFO " + String (i + 1) + " Dest 2", destNames, dOff);
+            bip    (id::lfoDepth2 (i), "LFO " + String (i + 1) + " Depth 2");
+            hz     (id::lfoHz (i),   "LFO " + String (i + 1) + " Hz", 1.0f);
+        }
 
         // Global
         db  (id::inGain,  "Input");
