@@ -1,0 +1,7 @@
+CASA DE COPAS STUTTER — INSTALAR EN WINDOWS
+
+1. Copia la carpeta "Casa de Copas Stutter.vst3" a:
+   C:\Program Files\Common Files\VST3
+
+2. Abre tu DAW y vuelve a escanear plugins. Lo encuentras como
+   "Casa de Copas Stutter" (fabricante: Casa de Copas).

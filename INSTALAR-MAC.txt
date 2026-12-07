@@ -1,0 +1,16 @@
+CASA DE COPAS STUTTER — INSTALAR EN MAC
+
+1. Copia "Casa de Copas Stutter.component" a:
+   Macintosh HD / Usuarios / (tu usuario) / Librería / Audio / Plug-Ins / Components
+   (en Finder: menú Ir > Ir a la carpeta... y pega  ~/Library/Audio/Plug-Ins/Components )
+
+2. Copia "Casa de Copas Stutter.vst3" a:
+   ~/Library/Audio/Plug-Ins/VST3   (para Ableton, FL, Bitwig, etc.)
+
+3. Como el plugin es gratis y no está firmado con Apple, la primera vez abre
+   Terminal y pega esto (quita el bloqueo de "descargado de internet"):
+
+   xattr -dr com.apple.quarantine ~/Library/Audio/Plug-Ins/Components/"Casa de Copas Stutter.component" ~/Library/Audio/Plug-Ins/VST3/"Casa de Copas Stutter.vst3"
+
+4. Abre Logic. Lo encuentras en Audio FX > Audio Units > Casa de Copas.
+   Si no aparece: Logic Pro > Ajustes > Plug-in Manager > Reset & Rescan.
