@@ -1,0 +1,56 @@
+name: Build
+
+on:
+  push:
+  workflow_dispatch:
+
+jobs:
+  mac:
+    runs-on: macos-14
+    steps:
+      - uses: actions/checkout@v4
+      - name: Configure
+        run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DCCS_COPY_AFTER_BUILD=OFF
+      - name: Build
+        run: cmake --build build --config Release --target CasaDeCopasStutter_AU CasaDeCopasStutter_VST3 --parallel 4
+      - name: Package
+        run: |
+          OUT="build/CasaDeCopasStutter_artefacts/Release"
+          mkdir -p dist
+          cp -R "$OUT/AU/Casa de Copas Stutter.component" dist/
+          cp -R "$OUT/VST3/Casa de Copas Stutter.vst3" dist/
+          codesign --force --deep -s - "dist/Casa de Copas Stutter.component"
+          codesign --force --deep -s - "dist/Casa de Copas Stutter.vst3"
+          cp INSTALL.command dist/ && chmod +x dist/INSTALL.command
+          cp INSTALAR-MAC.txt dist/
+          cd dist && zip -r -y ../CasaDeCopasStutter-Mac.zip .
+      - name: Validate AU
+        run: |
+          mkdir -p ~/Library/Audio/Plug-Ins/Components
+          cp -R "dist/Casa de Copas Stutter.component" ~/Library/Audio/Plug-Ins/Components/
+          killall -9 AudioComponentRegistrar 2>/dev/null || true
+          auval -v aufx Cstt Ccdc | tail -5
+      - uses: actions/upload-artifact@v4
+        with:
+          name: CasaDeCopasStutter-Mac
+          path: CasaDeCopasStutter-Mac.zip
+
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Configure
+        run: cmake -S . -B build -DCCS_COPY_AFTER_BUILD=OFF
+      - name: Build
+        run: cmake --build build --config Release --target CasaDeCopasStutter_VST3 --parallel 4
+      - name: Package
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force dist | Out-Null
+          Copy-Item -Recurse "build/CasaDeCopasStutter_artefacts/Release/VST3/Casa de Copas Stutter.vst3" dist/
+          Copy-Item INSTALAR-WINDOWS.txt dist/
+          Compress-Archive -Path dist/* -DestinationPath CasaDeCopasStutter-Windows.zip
+      - uses: actions/upload-artifact@v4
+        with:
+          name: CasaDeCopasStutter-Windows
+          path: CasaDeCopasStutter-Windows.zip
