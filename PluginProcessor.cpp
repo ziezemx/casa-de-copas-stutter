@@ -16,13 +16,14 @@ StutterProcessor::StutterProcessor()
         return v;
     };
 
-    p.rate = get (id::rate);       p.feel = get (id::feel);       p.refresh = get (id::refresh);
+    p.rate = get (id::rate);       p.refresh = get (id::refresh);
+    p.modeS = get (id::modeStraight); p.modeT = get (id::modeTriplet); p.modeD = get (id::modeDotted);
     p.freeze = get (id::freeze);   p.reverse = get (id::reverse); p.random = get (id::random);
     p.chaos = get (id::chaos);     p.smooth = get (id::smooth);   p.shape = get (id::shape);
     p.inGain = get (id::inGain);   p.mix = get (id::mix);         p.outGain = get (id::outGain);
     p.patOn = get (id::patOn);     p.patLen = get (id::patLen);   p.patDest = get (id::patDest);
     p.patDepth = get (id::patDepth);
-    p.rateFree = get (id::rateFree); p.rateHz = get (id::rateHz);
+    p.rateHz = get (id::rateHz);
     for (int s = 0; s < 3; ++s)
     {
         p.slotType[s] = get (id::slotType (s));
@@ -109,8 +110,11 @@ void StutterProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mid
     patternTable.sync();
 
     // ---- block-rate parameters ---------------------------------------------
-    const int   rateIdxBase = (int) p.rate->load();
-    const double feelF      = feelFactor[juce::jlimit (0, 2, (int) p.feel->load())];
+    const int   rateMask  = (p.modeS->load() > 0.5f ? modeBitStraight : 0)
+                          | (p.modeT->load() > 0.5f ? modeBitTriplet : 0)
+                          | (p.modeD->load() > 0.5f ? modeBitDotted : 0);
+    const RateList& wheel = rateList (rateMask);
+    const int   wheelStep = juce::jmax (1, ((rateMask & 1) ? 1 : 0) + ((rateMask & 2) ? 1 : 0) + ((rateMask & 4) ? 1 : 0));
     const double refreshB   = rateBeats[juce::jlimit (0, numRates - 1, (int) p.refresh->load())];
     const bool  freeze      = p.freeze->load() > 0.5f;
     const bool  reverse     = p.reverse->load() > 0.5f;
@@ -142,7 +146,7 @@ void StutterProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mid
         lfoShape[l]    = (int) p.lfoShape[l]->load();
         lfoFree[l]     = p.lfoFree[l]->load() > 0.5f;
     }
-    const bool  rateFree = p.rateFree->load() > 0.5f;
+    const bool  rateFree = rateMask == 0;     // no STRAIGHT/TRIPLET/DOTTED -> Hz
     const int   refreshIdxBase = juce::jlimit (0, numRates - 1, (int) p.refresh->load());
 
     // which destinations are targeted at all (pattern or any LFO slot)
@@ -159,7 +163,7 @@ void StutterProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mid
 
     float base[numDests];
     base[dOff] = 0.0f;
-    base[dRate] = rateFree ? hzToNorm (p.rateHz->load()) : (float) rateIdxBase / (float) (numRates - 1);
+    base[dRate] = rateFree ? hzToNorm (p.rateHz->load()) : p.rate->load();
     base[dSmooth] = p.smooth->load();
     base[dMix] = p.mix->load();
     for (int s = 0; s < 3; ++s) { base[dSlot1A + s] = slotA[s]; base[dSlot1Mix + s] = slotMix[s]; }
@@ -257,15 +261,15 @@ void StutterProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mid
         std::copy (val, val + numDests, prevVal);
 
         // ---- apply ------------------------------------------------------------
-        const int ri = rateFree ? juce::jlimit (0, numRates - 1, rateIdxBase)
-                                : juce::jlimit (0, numRates - 1, juce::roundToInt (val[dRate] * (float) (numRates - 1)));
+        const int ri = rateFree ? 0 : wheel.indexFor (val[dRate]);
         const float rateHzNow = normToHz (val[dRate]);
         StutterEngine::Settings st;
         st.rateIndex = ri;
-        st.feel = feelF;
+        st.list = rateFree ? nullptr : &wheel;
+        st.listStep = wheelStep;
         st.freeRate = rateFree;
         st.sliceBeats = rateFree ? (bpm / 60.0) / (double) rateHzNow
-                                 : rateBeats[ri] * feelF;
+                                 : wheel.beats[ri];
         st.refreshBeats = active[dRefresh]
                             ? rateBeats[juce::jlimit (0, numRates - 1, juce::roundToInt (val[dRefresh] * (float) (numRates - 1)))]
                             : refreshB;
@@ -320,7 +324,8 @@ void StutterProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mid
         if (start + len >= n)
         {
             activeRateIndex = ri;
-            activeRateHz = rateFree ? rateHzNow : (float) ((bpm / 60.0) / (rateBeats[ri] * feelF));
+            activeRateMask = rateMask;
+            activeRateHz = rateFree ? rateHzNow : (float) ((bpm / 60.0) / wheel.beats[ri]);
             for (int d = 0; d < numDests; ++d) { modNorm[d] = val[d]; modActive[d] = active[d]; }
         }
     }
@@ -400,7 +405,11 @@ void StutterProcessor::loadFactoryPreset (int index)
     resetParamsToDefault();
     for (auto& [pid, value] : pr.values)
         if (auto* rp = apvts.getParameter (pid))
-            rp->setValueNotifyingHost (rp->convertTo0to1 (value));
+        {
+            float v = value;
+            if (pid == id::rate) v = rateList (modeBitStraight).posFor ((int) value);   // presets give a straight index
+            rp->setValueNotifyingHost (rp->convertTo0to1 (v));
+        }
     setPattern (pr.pattern);
     currentPresetName = pr.name;
     currentFactory = index;

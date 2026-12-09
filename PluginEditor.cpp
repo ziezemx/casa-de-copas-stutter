@@ -11,12 +11,13 @@ MainPanel::MainPanel (StutterProcessor& p)
       refresh (p, id::refresh, "Refresh", dRefresh, true),
       smooth  (p, id::smooth,  "Smooth", dSmooth),
       chaos   (p, id::chaos,   "Chaos", dChaos),
-      feel    (p, id::feel,  { "STRAIGHT", "TRIPLET", "DOTTED" }),
       shape   (p, id::shape, { "HARD", "SOFT", "SWELL", "DECAY" }),
       freeze  (p, id::freeze,  "FREEZE"),
       reverse (p, id::reverse, "REVERSE"),
       random  (p, id::random,  "RANDOM"),
-      rateFree (p, id::rateFree, "FREE"),
+      modeS (p, id::modeStraight, "STRAIGHT"),
+      modeT (p, id::modeTriplet,  "TRIPLET"),
+      modeD (p, id::modeDotted,   "DOTTED"),
       pattern (p),
       patOn   (p, id::patOn, "ON"),
       patLen  (p, id::patLen),
@@ -44,14 +45,19 @@ MainPanel::MainPanel (StutterProcessor& p)
 
     // ---- core ------------------------------------------------------------
     for (juce::Component* c : { (juce::Component*) &rate, (juce::Component*) &refresh, (juce::Component*) &smooth,
-                                (juce::Component*) &chaos, (juce::Component*) &feel, (juce::Component*) &shape,
+                                (juce::Component*) &chaos, (juce::Component*) &shape,
                                 (juce::Component*) &freeze, (juce::Component*) &reverse, (juce::Component*) &random,
                                 (juce::Component*) &inMeter, (juce::Component*) &outMeter,
-                                (juce::Component*) &rateHz, (juce::Component*) &rateFree })
+                                (juce::Component*) &rateHz,
+                                (juce::Component*) &modeS, (juce::Component*) &modeT, (juce::Component*) &modeD })
         addAndMakeVisible (c);
     rateHz.setTooltip ("Velocidad libre en Hz (0.01 a 80 Hz), sin amarrarse al tempo");
-    rateFree.setTooltip ("FREE: la velocidad va en Hz (0.01 - 80 Hz) en vez de notas 1/128 ... 4 compases");
-    rateFree.onClick = [this] { updateFreeVisibility(); };
+    modeS.setTooltip ("Agrega las notas normales (1/16, 1/8, 1/4...) a la perilla. Sin ningún botón = Hz libre");
+    modeT.setTooltip ("Agrega los tresillos (1/16T, 1/8T...) a la perilla. Sin ningún botón = Hz libre");
+    modeD.setTooltip ("Agrega los puntillos (1/16., 1/8. ...) a la perilla. Sin ningún botón = Hz libre");
+    modeS.onClick = [this] { modeToggled (modeBitStraight); };
+    modeT.onClick = [this] { modeToggled (modeBitTriplet); };
+    modeD.onClick = [this] { modeToggled (modeBitDotted); };
 
     rate.setTooltip ("Velocidad del stutter: de 1/128 (lo más rápido) a 4 compases");
     refresh.setTooltip ("Cada cuánto agarra audio nuevo para repetir");
@@ -162,8 +168,9 @@ void MainPanel::resized()
     outMeter.setBounds (1002, 84, 10, 188);
     rate.setBounds (48, 70, 190, 176);
     rateHz.setBounds (48, 70, 190, 176);
-    rateFree.setBounds (188, 70, 52, 20);
-    feel.setBounds (44, 252, 200, 26);
+    modeS.setBounds (40, 252, 74, 24);
+    modeT.setBounds (117, 252, 66, 24);
+    modeD.setBounds (186, 252, 62, 24);
     refresh.setBounds (802, 70, 190, 176);
 
     const int rowX = 250 + (540 - 440) / 2;
@@ -312,18 +319,20 @@ void MainPanel::timerCallback()
     const float ph = proc.patternPhase.load();
     if (std::abs (ph - pattern.playhead) > 1.0e-4f) { pattern.playhead = ph; pattern.repaint(); }
 
+    updateFreeVisibility();
     rate.updateMod(); rateHz.updateMod(); smooth.updateMod(); mixFader.updateMod();
     refresh.updateMod(); chaos.updateMod(); patDepth.updateMod();
     for (int s = 0; s < 3; ++s) { slotA[s]->updateMod(); slotMix[s]->updateMod(); }
 
-    // big rate knob shows the rate actually playing (after modulation) + feel
+    // big rate knob shows the value actually playing (after modulation) from the active wheel
     {
-        const int feelIdx = (int) proc.apvts.getRawParameterValue (id::feel)->load();
-        const int idx = proc.modActive[dRate].load() ? proc.activeRateIndex.load()
-                                                     : (int) proc.apvts.getRawParameterValue (id::rate)->load();
-        juce::String t = rateNames[juce::jlimit (0, numRates - 1, idx)];
-        if (feelIdx == 1) t << "T"; else if (feelIdx == 2) t << "D";
-        rate.setOverrideText (t);
+        const int mask = (modeS.getToggleState() ? modeBitStraight : 0) | (modeT.getToggleState() ? modeBitTriplet : 0)
+                       | (modeD.getToggleState() ? modeBitDotted : 0);
+        const auto& wheel = rateList (mask);
+        const int idx = proc.modActive[dRate].load() && proc.activeRateMask.load() == mask
+                          ? proc.activeRateIndex.load()
+                          : wheel.indexFor (proc.apvts.getRawParameterValue (id::rate)->load());
+        rate.setOverrideText (wheel.n > 0 ? wheel.names[juce::jlimit (0, wheel.n - 1, idx)] : juce::String());
         if (proc.modActive[dRate].load())
             rateHz.setOverrideText (hzText (proc.activeRateHz.load()));
         else
@@ -345,11 +354,39 @@ void MainPanel::timerCallback()
     repaint (830, 10, 200, 36); // tempo readout
 }
 
+// A mode button changed: keep the same musical value on the knob if it still exists
+// (or the nearest one), and carry it over to Hz when the last button goes off.
+void MainPanel::modeToggled (int bit)
+{
+    const int newMask = (modeS.getToggleState() ? modeBitStraight : 0) | (modeT.getToggleState() ? modeBitTriplet : 0)
+                      | (modeD.getToggleState() ? modeBitDotted : 0);
+    const int oldMask = newMask ^ bit;
+    const double bpm = juce::jmax (20.0, (double) proc.hostBpm.load());
+    auto* posP = proc.apvts.getParameter (id::rate);
+    auto* hzP  = proc.apvts.getParameter (id::rateHz);
+
+    double beats;
+    if (oldMask == 0) beats = (bpm / 60.0) / (double) hzP->convertFrom0to1 (hzP->getValue());
+    else
+    {
+        const auto& w = rateList (oldMask);
+        beats = w.beats[w.indexFor (posP->convertFrom0to1 (posP->getValue()))];
+    }
+
+    if (newMask == 0)
+        hzP->setValueNotifyingHost (hzP->convertTo0to1 (juce::jlimit (minHz, maxHz, (float) ((bpm / 60.0) / beats))));
+    else
+    {
+        const auto& w = rateList (newMask);
+        posP->setValueNotifyingHost (posP->convertTo0to1 (w.posFor (w.nearest (beats))));
+    }
+    updateFreeVisibility();
+}
+
 void MainPanel::updateFreeVisibility()
 {
-    const bool rf = proc.apvts.getRawParameterValue (id::rateFree)->load() > 0.5f;
+    const bool rf = ! (modeS.getToggleState() || modeT.getToggleState() || modeD.getToggleState());
     rate.setVisible (! rf); rateHz.setVisible (rf);
-    feel.setEnabled (! rf); feel.setAlpha (rf ? 0.35f : 1.0f);
     for (int l = 0; l < 2; ++l)
     {
         const bool lf = proc.apvts.getRawParameterValue (id::lfoFree (l))->load() > 0.5f;

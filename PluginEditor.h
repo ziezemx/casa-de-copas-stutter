@@ -32,8 +32,9 @@ namespace ccs::ui
 
         // core
         Knob rate, rateHz, refresh, smooth, chaos;
-        Toggle rateFree;
-        Segmented feel, shape;
+        Toggle modeS, modeT, modeD;      // which values live on the rate wheel (none = Hz)
+        Segmented shape;
+        void modeToggled (int bit);
         Toggle freeze, reverse, random;
         Meter inMeter, outMeter;
 

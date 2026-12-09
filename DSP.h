@@ -37,8 +37,9 @@ namespace ccs
             bool   reverse      = false;
             bool   random       = false;
             float  chaos        = 0.5f;
-            int    rateIndex    = 3;
-            double feel         = 1.0;
+            int    rateIndex    = 3;          // index in the active rate wheel
+            const RateList* list = nullptr;   // active wheel (nullptr = free Hz)
+            int    listStep     = 1;          // wheel entries per octave (1..3)
             float  smooth       = 0.1f;
             int    shape        = 0;
             bool   freeRate     = false;   // slice set in Hz instead of a note value
@@ -212,12 +213,12 @@ namespace ccs
                 // pick a nearby rate; more chaos -> wider jumps
                 const int span = 1 + (int) std::round (c * 4.0f);
                 const int off = (int) std::floor (hash01 (refreshIndex, 23) * (float) (2 * span + 1)) - span;
-                if (st.freeRate)
+                if (st.freeRate || st.list == nullptr || st.list->n == 0)
                     cycleSlice = st.sliceBeats * std::pow (2.0, (double) off);   // octaves around the Hz rate
                 else
                 {
-                    const int idx = juce::jlimit (0, numRates - 1, st.rateIndex + off);
-                    cycleSlice = rateBeats[idx] * st.feel;
+                    const int idx = juce::jlimit (0, st.list->n - 1, st.rateIndex + off * st.listStep);
+                    cycleSlice = st.list->beats[idx];
                 }
             }
             cycleReverse = hash01 (refreshIndex, 37) < 0.3f * c;

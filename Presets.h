@@ -141,10 +141,10 @@ namespace ccs
              { v ({ { I::rate, R::r16 }, { I::refresh, R::bar1 } }), lfo (0, LR::bar1, LS::tri, 0.25f, dRate) });
 
         add ("Triplet Bounce",
-             { v ({ { I::rate, R::r8 }, { I::feel, 1 }, { I::refresh, R::r2 } }) });
+             { v ({ { I::rate, R::r8 }, { I::modeStraight, 0 }, { I::modeTriplet, 1 }, { I::refresh, R::r2 } }) });
 
         add ("Dotted Echo Fade",
-             { v ({ { I::rate, R::r8 }, { I::feel, 2 }, { I::refresh, R::bar1 } }), slot (2, FX::fade, 0.5f, 1.0f) });
+             { v ({ { I::rate, R::r8 }, { I::modeStraight, 0 }, { I::modeDotted, 1 }, { I::refresh, R::bar1 } }), slot (2, FX::fade, 0.5f, 1.0f) });
 
         add ("Long Loop 1 Bar",
              { v ({ { I::rate, R::bar1 }, { I::refresh, R::bar4 }, { I::smooth, 0.05f } }) });

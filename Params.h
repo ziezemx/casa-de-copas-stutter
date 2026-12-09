@@ -14,8 +14,49 @@ namespace ccs
                                           1.0, 2.0, 4.0, 8.0, 16.0 };
     inline constexpr int numRates = 10;
 
-    inline const juce::StringArray feelNames { "Straight", "Triplet", "Dotted" };
-    inline constexpr double feelFactor[] { 1.0, 2.0 / 3.0, 1.5 };
+    // ---- Stutter rate wheel ------------------------------------------------
+    // The STRAIGHT / TRIPLET / DOTTED buttons decide which values live on the
+    // rate knob (all merged, sorted by length). No button on = free rate in Hz.
+    enum RateMode { modeBitStraight = 1, modeBitTriplet = 2, modeBitDotted = 4 };
+    struct RateList
+    {
+        double beats[3 * numRates];
+        juce::String names[3 * numRates];
+        int n = 0;
+        int nearest (double b) const
+        {
+            int best = 0; double bd = 1e9;
+            for (int i = 0; i < n; ++i)
+                if (const double d = std::abs (std::log (beats[i] / b)); d < bd) { bd = d; best = i; }
+            return best;
+        }
+        int indexFor (float pos) const { return juce::jlimit (0, juce::jmax (0, n - 1), juce::roundToInt (pos * (float) (n - 1))); }
+        float posFor (int idx) const   { return n > 1 ? (float) idx / (float) (n - 1) : 0.0f; }
+    };
+    inline const RateList& rateList (int mask)
+    {
+        static const auto all = []
+        {
+            std::array<RateList, 8> t;
+            for (int m = 0; m < 8; ++m)
+            {
+                struct E { double b; juce::String nm; };
+                std::vector<E> e;
+                for (int i = 0; i < numRates; ++i)
+                {
+                    const bool bar = rateBeats[i] >= 4.0;
+                    if (m & modeBitStraight) e.push_back ({ rateBeats[i],              rateNames[i] });
+                    if (m & modeBitTriplet)  e.push_back ({ rateBeats[i] * 2.0 / 3.0,  rateNames[i] + (bar ? " T" : "T") });
+                    if (m & modeBitDotted)   e.push_back ({ rateBeats[i] * 1.5,        rateNames[i] + "." });
+                }
+                std::sort (e.begin(), e.end(), [] (const E& a, const E& b) { return a.b < b.b; });
+                t[(size_t) m].n = (int) e.size();
+                for (size_t i = 0; i < e.size(); ++i) { t[(size_t) m].beats[i] = e[i].b; t[(size_t) m].names[i] = e[i].nm; }
+            }
+            return t;
+        }();
+        return all[(size_t) juce::jlimit (0, 7, mask)];
+    }
 
     inline const juce::StringArray shapeNames { "Hard", "Soft", "Swell", "Decay" };
 
@@ -51,14 +92,15 @@ namespace ccs
     // ---- IDs --------------------------------------------------------------
     namespace id
     {
-        inline const juce::String rate    = "rate",    feel   = "feel",   refresh = "refresh",
+        inline const juce::String rate    = "ratePos", refresh = "refresh",
+                                  modeStraight = "modeStraight", modeTriplet = "modeTriplet", modeDotted = "modeDotted",
                                   freeze  = "freeze",  reverse = "reverse",
                                   random  = "random",  chaos  = "chaos",
                                   smooth  = "smooth",  shape  = "shape",
                                   inGain  = "inGain",  mix    = "mix",    outGain = "outGain",
                                   patOn   = "patOn",   patLen = "patLen", patDest = "patDest",
                                   patDepth = "patDepth",
-                                  rateFree = "rateFree", rateHz = "rateHz";
+                                  rateHz = "rateHz";
 
         inline juce::String slotType (int s) { return "fx" + juce::String (s + 1) + "Type"; }
         inline juce::String slotA    (int s) { return "fx" + juce::String (s + 1) + "A"; }
@@ -132,8 +174,10 @@ namespace ccs
         { l.add (std::make_unique<AudioParameterBool> (ParameterID { pid, v }, name, def)); };
 
         // Stutter core
-        choice (id::rate,    "Stutter Rate", rateNames, 3);   // 1/16
-        choice (id::feel,    "Feel",         feelNames, 0);
+        pct    (id::rate,    "Stutter Rate", 3.0f / (float) (numRates - 1));   // 1/16 on the straight wheel
+        toggle (id::modeStraight, "Straight", true);
+        toggle (id::modeTriplet,  "Triplet",  false);
+        toggle (id::modeDotted,   "Dotted",   false);
         choice (id::refresh, "Refresh",      rateNames, 7);   // 1 bar
         toggle (id::freeze,  "Freeze",  false);
         toggle (id::reverse, "Reverse", false);
@@ -168,7 +212,6 @@ namespace ccs
         pct    (id::patDepth, "Pattern Depth",  1.0f);
 
         // Free rates (Hz instead of note values)
-        toggle (id::rateFree, "Stutter Free", false);
         hz     (id::rateHz,   "Stutter Hz", 8.0f);
         for (int i = 0; i < 2; ++i)
         {
