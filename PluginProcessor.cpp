@@ -23,7 +23,9 @@ StutterProcessor::StutterProcessor()
     p.inGain = get (id::inGain);   p.mix = get (id::mix);         p.outGain = get (id::outGain);
     p.patOn = get (id::patOn);     p.patLen = get (id::patLen);   p.patDest = get (id::patDest);
     p.patDepth = get (id::patDepth);
-    p.rateHz = get (id::rateHz);
+    p.rateHz = get (id::rateHz); p.rateFree = get (id::rateFree);
+    p.refS = get (id::refStraight); p.refT = get (id::refTriplet); p.refD = get (id::refDotted);
+    p.refFree = get (id::refFree); p.refreshHz = get (id::refreshHz);
     for (int s = 0; s < 3; ++s)
     {
         p.slotType[s] = get (id::slotType (s));
@@ -115,7 +117,11 @@ void StutterProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mid
                           | (p.modeD->load() > 0.5f ? modeBitDotted : 0);
     const RateList& wheel = rateList (rateMask);
     const int   wheelStep = juce::jmax (1, ((rateMask & 1) ? 1 : 0) + ((rateMask & 2) ? 1 : 0) + ((rateMask & 4) ? 1 : 0));
-    const double refreshB   = rateBeats[juce::jlimit (0, numRates - 1, (int) p.refresh->load())];
+    const int   refMask = (p.refS->load() > 0.5f ? modeBitStraight : 0)
+                        | (p.refT->load() > 0.5f ? modeBitTriplet : 0)
+                        | (p.refD->load() > 0.5f ? modeBitDotted : 0);
+    const bool  refFree = refMask == 0 || p.refFree->load() > 0.5f;
+    const RateList& refWheel = rateList (refMask);
     const bool  freeze      = p.freeze->load() > 0.5f;
     const bool  reverse     = p.reverse->load() > 0.5f;
     const bool  random      = p.random->load() > 0.5f;
@@ -146,8 +152,7 @@ void StutterProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mid
         lfoShape[l]    = (int) p.lfoShape[l]->load();
         lfoFree[l]     = p.lfoFree[l]->load() > 0.5f;
     }
-    const bool  rateFree = rateMask == 0;     // no STRAIGHT/TRIPLET/DOTTED -> Hz
-    const int   refreshIdxBase = juce::jlimit (0, numRates - 1, (int) p.refresh->load());
+    const bool  rateFree = rateMask == 0 || p.rateFree->load() > 0.5f;   // FREE button (or no note mode) -> Hz
 
     // which destinations are targeted at all (pattern or any LFO slot)
     auto targeted = [&] (int d)
@@ -169,7 +174,7 @@ void StutterProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mid
     for (int s = 0; s < 3; ++s) { base[dSlot1A + s] = slotA[s]; base[dSlot1Mix + s] = slotMix[s]; }
     base[dVolume] = 1.0f;
     base[dPan] = 0.5f;
-    base[dRefresh] = (float) refreshIdxBase / (float) (numRates - 1);
+    base[dRefresh] = refFree ? hzToNorm (p.refreshHz->load()) : p.refresh->load();
     base[dChaos] = chaos;
     base[dPatDepth] = patDepth;
     for (int l = 0; l < 2; ++l)
@@ -270,9 +275,11 @@ void StutterProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mid
         st.freeRate = rateFree;
         st.sliceBeats = rateFree ? (bpm / 60.0) / (double) rateHzNow
                                  : wheel.beats[ri];
-        st.refreshBeats = active[dRefresh]
-                            ? rateBeats[juce::jlimit (0, numRates - 1, juce::roundToInt (val[dRefresh] * (float) (numRates - 1)))]
-                            : refreshB;
+        const int refIdx = refFree ? 0 : refWheel.indexFor (val[dRefresh]);
+        const float refHzNow = normToHz (val[dRefresh]);
+        st.refreshBeats = refFree ? (bpm / 60.0) / (double) refHzNow : refWheel.beats[refIdx];
+        activeRefreshIndex = refIdx; activeRefreshMask = refMask;
+        activeRefreshHz = (float) ((bpm / 60.0) / st.refreshBeats);
         st.freeze = freeze; st.reverse = reverse; st.random = random; st.chaos = val[dChaos];
         st.smooth = val[dSmooth]; st.shape = shape;
         engine.setSettings (st);
@@ -407,7 +414,8 @@ void StutterProcessor::loadFactoryPreset (int index)
         if (auto* rp = apvts.getParameter (pid))
         {
             float v = value;
-            if (pid == id::rate) v = rateList (modeBitStraight).posFor ((int) value);   // presets give a straight index
+            if (pid == id::rate || pid == id::refresh)
+                v = rateList (modeBitStraight).posFor ((int) value);   // presets give a straight index
             rp->setValueNotifyingHost (rp->convertTo0to1 (v));
         }
     setPattern (pr.pattern);

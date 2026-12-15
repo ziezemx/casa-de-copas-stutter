@@ -31,10 +31,15 @@ namespace ccs::ui
         std::unique_ptr<juce::FileChooser> chooser;
 
         // core
-        Knob rate, rateHz, refresh, smooth, chaos;
-        Toggle modeS, modeT, modeD;      // which values live on the rate wheel (none = Hz)
+        Knob rate, rateHz, refresh, refreshHz, smooth, chaos;
+        Toggle modeS, modeT, modeD, modeF;   // which values live on the rate wheel; FREE = Hz
+        Toggle refS, refT, refD, refF;       // same for the refresh wheel
         Segmented shape;
-        void modeToggled (int bit);
+        struct WheelIds { juce::String s, t, d, free, pos, hz; };
+        WheelIds rateIds, refIds;
+        void modeToggled (const WheelIds& w, int bit);   // bit 8 = FREE
+        int  wheelMask (const WheelIds& w) const;
+        bool wheelFree (const WheelIds& w) const;
         Toggle freeze, reverse, random;
         Meter inMeter, outMeter;
 

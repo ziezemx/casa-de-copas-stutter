@@ -9,6 +9,7 @@ MainPanel::MainPanel (StutterProcessor& p)
       rate    (p, id::rate,    "Stutter", dRate, true),
       rateHz  (p, id::rateHz,  "Stutter", dRate, true),
       refresh (p, id::refresh, "Refresh", dRefresh, true),
+      refreshHz (p, id::refreshHz, "Refresh", dRefresh, true),
       smooth  (p, id::smooth,  "Smooth", dSmooth),
       chaos   (p, id::chaos,   "Chaos", dChaos),
       shape   (p, id::shape, { "HARD", "SOFT", "SWELL", "DECAY" }),
@@ -18,6 +19,11 @@ MainPanel::MainPanel (StutterProcessor& p)
       modeS (p, id::modeStraight, "STRAIGHT"),
       modeT (p, id::modeTriplet,  "TRIPLET"),
       modeD (p, id::modeDotted,   "DOTTED"),
+      modeF (p, id::rateFree,     "FREE"),
+      refS (p, id::refStraight, "STRAIGHT"),
+      refT (p, id::refTriplet,  "TRIPLET"),
+      refD (p, id::refDotted,   "DOTTED"),
+      refF (p, id::refFree,     "FREE"),
       pattern (p),
       patOn   (p, id::patOn, "ON"),
       patLen  (p, id::patLen),
@@ -49,20 +55,40 @@ MainPanel::MainPanel (StutterProcessor& p)
                                 (juce::Component*) &freeze, (juce::Component*) &reverse, (juce::Component*) &random,
                                 (juce::Component*) &inMeter, (juce::Component*) &outMeter,
                                 (juce::Component*) &rateHz,
-                                (juce::Component*) &modeS, (juce::Component*) &modeT, (juce::Component*) &modeD })
+                                (juce::Component*) &modeS, (juce::Component*) &modeT, (juce::Component*) &modeD,
+                                (juce::Component*) &modeF, (juce::Component*) &refreshHz,
+                                (juce::Component*) &refS, (juce::Component*) &refT, (juce::Component*) &refD,
+                                (juce::Component*) &refF })
         addAndMakeVisible (c);
     rateHz.setTooltip ("Velocidad libre en Hz (0.01 a 80 Hz), sin amarrarse al tempo");
     modeS.setTooltip ("Agrega las notas normales (1/16, 1/8, 1/4...) a la perilla. Sin ningún botón = Hz libre");
     modeT.setTooltip ("Agrega los tresillos (1/16T, 1/8T...) a la perilla. Sin ningún botón = Hz libre");
     modeD.setTooltip ("Agrega los puntillos (1/16., 1/8. ...) a la perilla. Sin ningún botón = Hz libre");
-    modeS.onClick = [this] { modeToggled (modeBitStraight); };
-    modeT.onClick = [this] { modeToggled (modeBitTriplet); };
-    modeD.onClick = [this] { modeToggled (modeBitDotted); };
+    rateIds = { id::modeStraight, id::modeTriplet, id::modeDotted, id::rateFree, id::rate, id::rateHz };
+    refIds  = { id::refStraight,  id::refTriplet,  id::refDotted,  id::refFree,  id::refresh, id::refreshHz };
+    modeS.onClick = [this] { modeToggled (rateIds, modeBitStraight); };
+    modeT.onClick = [this] { modeToggled (rateIds, modeBitTriplet); };
+    modeD.onClick = [this] { modeToggled (rateIds, modeBitDotted); };
+    refS.onClick  = [this] { modeToggled (refIds, modeBitStraight); };
+    refT.onClick  = [this] { modeToggled (refIds, modeBitTriplet); };
+    refD.onClick  = [this] { modeToggled (refIds, modeBitDotted); };
+    refF.onClick  = [this] { modeToggled (refIds, 8); };
+    for (auto* b : { &refS, &refT, &refD })
+        b->setTooltip ("Agrega estos valores a la perilla de Refresh (se pueden combinar)");
+    refF.setTooltip ("FREE: el Refresh va en Hz, sin amarrarse al tempo");
+    refreshHz.setTooltip ("Cada cuánto agarra audio nuevo, en Hz");
+    modeF.setTooltip ("FREE: la perilla va en Hz (0.01 - 80 Hz), sin amarrarse al tempo");
+    modeF.onClick = [this] { modeToggled (rateIds, 8); };
+    chaos.slider.onDragStart = [this]
+    {   // touching Chaos means you want randomness: switch Random on
+        if (auto* r = proc.apvts.getParameter (id::random); r != nullptr && r->getValue() < 0.5f)
+            r->setValueNotifyingHost (1.0f);
+    };
 
     rate.setTooltip ("Velocidad del stutter: de 1/128 (lo más rápido) a 4 compases");
     refresh.setTooltip ("Cada cuánto agarra audio nuevo para repetir");
     smooth.setTooltip ("Suaviza el ataque y el final de cada repetición");
-    chaos.setTooltip ("Qué tan loco se pone el modo Random");
+    chaos.setTooltip ("Qué tan loco se pone Random: largos, reversa, silencios, saltos atrás, acentos y paneo. Moverla prende Random");
     freeze.setTooltip ("Congela el pedazo actual y lo sigue repitiendo");
     reverse.setTooltip ("Las repeticiones suenan al revés");
     random.setTooltip ("Cambia la velocidad, reversa y huecos al azar en cada Refresh (siempre igual en el mismo punto de la canción)");
@@ -147,6 +173,17 @@ MainPanel::MainPanel (StutterProcessor& p)
 
     updateSlotLabels();
     updateFreeVisibility();
+
+    // Never keep the keyboard: Space / Enter / arrows must always reach Logic.
+    // (A clicked button kept focus, so Enter "clicked" the next-preset arrow again.)
+    std::function<void (juce::Component&)> noFocus = [&] (juce::Component& c)
+    {
+        c.setWantsKeyboardFocus (false);
+        c.setMouseClickGrabsKeyboardFocus (false);
+        for (auto* ch : c.getChildren()) noFocus (*ch);
+    };
+    noFocus (*this);
+
     setSize (W, H);
     startTimerHz (30);
 }
@@ -168,10 +205,16 @@ void MainPanel::resized()
     outMeter.setBounds (1002, 84, 10, 188);
     rate.setBounds (48, 70, 190, 176);
     rateHz.setBounds (48, 70, 190, 176);
-    modeS.setBounds (40, 252, 74, 24);
-    modeT.setBounds (117, 252, 66, 24);
-    modeD.setBounds (186, 252, 62, 24);
+    modeS.setBounds (44, 252, 66, 24);
+    modeT.setBounds (112, 252, 58, 24);
+    modeD.setBounds (172, 252, 54, 24);
+    modeF.setBounds (228, 252, 44, 24);
     refresh.setBounds (802, 70, 190, 176);
+    refreshHz.setBounds (802, 70, 190, 176);
+    refS.setBounds (782, 252, 64, 24);
+    refT.setBounds (848, 252, 56, 24);
+    refD.setBounds (906, 252, 52, 24);
+    refF.setBounds (960, 252, 38, 24);
 
     const int rowX = 250 + (540 - 440) / 2;
     smooth.setBounds (rowX, 80, 84, 100);
@@ -321,18 +364,27 @@ void MainPanel::timerCallback()
 
     updateFreeVisibility();
     rate.updateMod(); rateHz.updateMod(); smooth.updateMod(); mixFader.updateMod();
-    refresh.updateMod(); chaos.updateMod(); patDepth.updateMod();
+    refresh.updateMod(); refreshHz.updateMod(); chaos.updateMod(); patDepth.updateMod();
     for (int s = 0; s < 3; ++s) { slotA[s]->updateMod(); slotMix[s]->updateMod(); }
 
     // big rate knob shows the value actually playing (after modulation) from the active wheel
     {
-        const int mask = (modeS.getToggleState() ? modeBitStraight : 0) | (modeT.getToggleState() ? modeBitTriplet : 0)
-                       | (modeD.getToggleState() ? modeBitDotted : 0);
+        auto on = [this] (const juce::String& pid) { return proc.apvts.getRawParameterValue (pid)->load() > 0.5f; };
+        const int mask = (on (id::modeStraight) ? modeBitStraight : 0) | (on (id::modeTriplet) ? modeBitTriplet : 0)
+                       | (on (id::modeDotted) ? modeBitDotted : 0);
         const auto& wheel = rateList (mask);
         const int idx = proc.modActive[dRate].load() && proc.activeRateMask.load() == mask
                           ? proc.activeRateIndex.load()
                           : wheel.indexFor (proc.apvts.getRawParameterValue (id::rate)->load());
         rate.setOverrideText (wheel.n > 0 ? wheel.names[juce::jlimit (0, wheel.n - 1, idx)] : juce::String());
+
+        const int rmask = wheelMask (refIds);
+        const auto& rw = rateList (rmask);
+        const int ridx = proc.modActive[dRefresh].load() && proc.activeRefreshMask.load() == rmask
+                           ? proc.activeRefreshIndex.load()
+                           : rw.indexFor (proc.apvts.getRawParameterValue (id::refresh)->load());
+        refresh.setOverrideText (rw.n > 0 ? rw.names[juce::jlimit (0, rw.n - 1, ridx)] : juce::String());
+        refreshHz.setOverrideText (proc.modActive[dRefresh].load() ? hzText (proc.activeRefreshHz.load()) : juce::String());
         if (proc.modActive[dRate].load())
             rateHz.setOverrideText (hzText (proc.activeRateHz.load()));
         else
@@ -354,39 +406,84 @@ void MainPanel::timerCallback()
     repaint (830, 10, 200, 36); // tempo readout
 }
 
-// A mode button changed: keep the same musical value on the knob if it still exists
-// (or the nearest one), and carry it over to Hz when the last button goes off.
-void MainPanel::modeToggled (int bit)
+// A rate button changed. STRAIGHT/TRIPLET/DOTTED add or remove values on the
+// wheel; FREE switches the knob to Hz. The value you hear is kept (same note,
+// nearest note, or the same speed in Hz).
+int MainPanel::wheelMask (const WheelIds& w) const
 {
-    const int newMask = (modeS.getToggleState() ? modeBitStraight : 0) | (modeT.getToggleState() ? modeBitTriplet : 0)
-                      | (modeD.getToggleState() ? modeBitDotted : 0);
-    const int oldMask = newMask ^ bit;
-    const double bpm = juce::jmax (20.0, (double) proc.hostBpm.load());
-    auto* posP = proc.apvts.getParameter (id::rate);
-    auto* hzP  = proc.apvts.getParameter (id::rateHz);
+    auto on = [this] (const juce::String& pid) { return proc.apvts.getRawParameterValue (pid)->load() > 0.5f; };
+    return (on (w.s) ? modeBitStraight : 0) | (on (w.t) ? modeBitTriplet : 0) | (on (w.d) ? modeBitDotted : 0);
+}
 
-    double beats;
-    if (oldMask == 0) beats = (bpm / 60.0) / (double) hzP->convertFrom0to1 (hzP->getValue());
-    else
+bool MainPanel::wheelFree (const WheelIds& w) const
+{
+    return proc.apvts.getRawParameterValue (w.free)->load() > 0.5f || wheelMask (w) == 0;
+}
+
+void MainPanel::modeToggled (const WheelIds& w, int bit)
+{
+    auto set = [this] (const juce::String& pid, bool v)
     {
-        const auto& w = rateList (oldMask);
-        beats = w.beats[w.indexFor (posP->convertFrom0to1 (posP->getValue()))];
+        auto* q = proc.apvts.getParameter (pid);
+        if ((q->getValue() > 0.5f) != v) q->setValueNotifyingHost (v ? 1.0f : 0.0f);
+    };
+    auto on = [this] (const juce::String& pid) { return proc.apvts.getRawParameterValue (pid)->load() > 0.5f; };
+
+    // state before the click
+    int  newMask = wheelMask (w);
+    bool newFree = on (w.free);
+    int  oldMask = bit == 8 ? newMask : (newMask ^ bit);
+    bool oldFree = (bit == 8 ? ! newFree : newFree) || oldMask == 0;
+
+    if (bit != 8 && newFree)                    // picked a note mode while in Hz -> back to notes, mode on
+    {
+        set (w.free, false);
+        set (bit == modeBitStraight ? w.s : bit == modeBitTriplet ? w.t : w.d, true);
+        newFree = false; newMask = wheelMask (w);
+    }
+    if (bit == 8 && ! newFree && newMask == 0)  // leaving Hz with no mode: use straight
+    {
+        set (w.s, true);
+        newMask = wheelMask (w);
+    }
+    if (newMask == 0 && ! newFree)              // last mode switched off -> Hz
+    {
+        set (w.free, true);
+        newFree = true;
     }
 
-    if (newMask == 0)
-        hzP->setValueNotifyingHost (hzP->convertTo0to1 (juce::jlimit (minHz, maxHz, (float) ((bpm / 60.0) / beats))));
+    const double bpm = juce::jmax (20.0, (double) proc.hostBpm.load());
+    auto* posP = proc.apvts.getParameter (w.pos);
+    auto* hzP  = proc.apvts.getParameter (w.hz);
+    double beats;
+    if (oldFree) beats = (bpm / 60.0) / (double) hzP->convertFrom0to1 (hzP->getValue());
     else
     {
-        const auto& w = rateList (newMask);
-        posP->setValueNotifyingHost (posP->convertTo0to1 (w.posFor (w.nearest (beats))));
+        const auto& wl = rateList (oldMask);
+        beats = wl.beats[wl.indexFor (posP->convertFrom0to1 (posP->getValue()))];
+    }
+
+    if (newFree)
+    {
+        if (! oldFree)
+            hzP->setValueNotifyingHost (hzP->convertTo0to1 (juce::jlimit (minHz, maxHz, (float) ((bpm / 60.0) / beats))));
+    }
+    else
+    {
+        const auto& wl = rateList (newMask);
+        posP->setValueNotifyingHost (posP->convertTo0to1 (wl.posFor (wl.nearest (beats))));
     }
     updateFreeVisibility();
 }
 
 void MainPanel::updateFreeVisibility()
 {
-    const bool rf = ! (modeS.getToggleState() || modeT.getToggleState() || modeD.getToggleState());
+    const bool rf = wheelFree (rateIds);
     rate.setVisible (! rf); rateHz.setVisible (rf);
+    for (auto* b : { &modeS, &modeT, &modeD }) b->setAlpha (rf ? 0.45f : 1.0f);
+    const bool ff = wheelFree (refIds);
+    refresh.setVisible (! ff); refreshHz.setVisible (ff);
+    for (auto* b : { &refS, &refT, &refD }) b->setAlpha (ff ? 0.45f : 1.0f);
     for (int l = 0; l < 2; ++l)
     {
         const bool lf = proc.apvts.getRawParameterValue (id::lfoFree (l))->load() > 0.5f;
@@ -468,6 +565,7 @@ StutterEditor::StutterEditor (StutterProcessor& p)
 {
     main.setLookAndFeel (&lnf);
     addAndMakeVisible (main);
+    setWantsKeyboardFocus (false);          // keys go to the host (Space, Enter, ...)
     setResizable (true, true);
     getConstrainer()->setFixedAspectRatio ((double) MainPanel::W / (double) MainPanel::H);
     setResizeLimits ((int) (MainPanel::W * 0.7), (int) (MainPanel::H * 0.7),

@@ -62,6 +62,8 @@ public:
     std::atomic<bool>  hostPlaying { false };
     std::atomic<int>   activeRateIndex { 3 };
     std::atomic<int>   activeRateMask { 1 };
+    std::atomic<int>   activeRefreshIndex { 7 }, activeRefreshMask { 1 };
+    std::atomic<float> activeRefreshHz { 0.5f };
     std::atomic<float> activeRateHz { 8.0f };
     std::atomic<float> activeLfoHz[2] {};
     std::atomic<float> stutterPhase { 0 };
@@ -76,7 +78,8 @@ private:
     struct P
     {
         std::atomic<float> *rate, *modeS, *modeT, *modeD, *refresh, *freeze, *reverse, *random, *chaos, *smooth, *shape,
-                           *inGain, *mix, *outGain, *patOn, *patLen, *patDest, *patDepth, *rateHz;
+                           *inGain, *mix, *outGain, *patOn, *patLen, *patDest, *patDepth, *rateHz, *rateFree,
+                           *refS, *refT, *refD, *refFree, *refreshHz;
         std::atomic<float> *slotType[3], *slotA[3], *slotMix[3];
         std::atomic<float> *lfoRate[2], *lfoShape[2], *lfoDepth[2], *lfoDest[2], *lfoFree[2], *lfoHz[2],
                            *lfoDest2[2], *lfoDepth2[2];

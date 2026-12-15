@@ -71,6 +71,7 @@ namespace ccs
             lastRefreshIndex = std::numeric_limits<int64_t>::min();
             hasCapture = false;
             cycleSlice = 0.25; cycleReverse = false; cycleSkip = false;
+            cycleGain = 1.0f; cyclePan = 0.0f; lastRepeat = 0; rollCounter = 0;
         }
 
         // Force a fresh capture at the next sample (transport jump, loop, play start)
@@ -88,9 +89,52 @@ namespace ccs
                 if (! st.freeze || ! hasCapture)
                 {
                     rollCycle (refreshIndex);
-                    Voice v { writePos, ppq, wantedSlice(), wantedReverse() };
+                    Voice v { writePos, ppq, wantedSlice(), wantedReverse(), cycleGain, cyclePan };
                     startVoice (v, hasCapture);
                     hasCapture = true;
+                    lastRepeat = 0;
+                }
+            }
+
+            // Random: on every new repeat, chaos decides whether to re-roll
+            // (new length, reverse, mute, jump back to older audio, accent, pan)
+            if (st.random && hasCapture)
+            {
+                const double el = juce::jmax (0.0, ppq - cur.capPpq);
+                const int rep = (int) std::floor (el / juce::jmax (1.0e-4, cur.slice));
+                if (rep != lastRepeat)
+                {
+                    lastRepeat = rep;
+                    ++rollCounter;
+                    if (hash01 (rollCounter, 71) < 0.85f * st.chaos * st.chaos + 0.1f * st.chaos)
+                    {
+                        rollRandom (rollCounter);
+                        const bool jump = ! st.freeze && hash01 (rollCounter, 83) < 0.55f * st.chaos;
+                        Voice v = cur;
+                        v.slice = wantedSlice(); v.rev = wantedReverse();
+                        v.gain = cycleGain; v.pan = cyclePan;
+                        if (jump)
+                        {
+                            // grab audio from up to one refresh-length back, on a 1/16 grid
+                            const double maxBackBeats = juce::jmin (st.refreshBeats, (double) (writePos - 1) / samplesPerBeat);
+                            const int steps = juce::jmax (1, (int) std::floor (maxBackBeats / 0.25));
+                            const double backBeats = 0.25 * (double) (1 + (int) std::floor (hash01 (rollCounter, 89) * (float) steps));
+                            const int64_t back = (int64_t) (backBeats * samplesPerBeat);
+                            if (back < (int64_t) size - 8 && back <= writePos)
+                            {
+                                v.cap = writePos - back;
+                                v.capPpq = ppq;
+                                lastRepeat = 0;
+                            }
+                        }
+                        else
+                        {
+                            // same captured audio, new length/direction, counted from this repeat
+                            v.capPpq = ppq;
+                            lastRepeat = 0;
+                        }
+                        startVoice (v, true);
+                    }
                 }
             }
 
@@ -120,6 +164,7 @@ namespace ccs
             int repeat = 0; float phase = 0.0f;
             float l, r;
             render (cur, ppq, samplesPerBeat, l, r, repeat, phase);
+            voiceMix (cur, l, r);
             l *= curGain; r *= curGain;
             curGain = juce::jmin (1.0f, curGain + fadeStep);
 
@@ -130,6 +175,7 @@ namespace ccs
                 if (f.gain <= 0.0f) continue;
                 float pl, pr; int pRep; float pPh;
                 render (f.v, ppq, samplesPerBeat, pl, pr, pRep, pPh);
+                voiceMix (f.v, pl, pr);
                 l += pl * f.gain; r += pr * f.gain;
                 f.gain = juce::jmax (0.0f, f.gain - fadeStep);
             }
@@ -140,7 +186,14 @@ namespace ccs
         double currentSliceBeats() const { return cur.slice; }
 
     private:
-        struct Voice { int64_t cap = 0; double capPpq = 0.0; double slice = 0.25; bool rev = false; };
+        struct Voice { int64_t cap = 0; double capPpq = 0.0; double slice = 0.25; bool rev = false;
+                       float gain = 1.0f, pan = 0.0f; };
+
+        static void voiceMix (const Voice& v, float& l, float& r)
+        {
+            l *= v.gain * (v.pan > 0.0f ? 1.0f - v.pan : 1.0f);
+            r *= v.gain * (v.pan < 0.0f ? 1.0f + v.pan : 1.0f);
+        }
 
         double wantedSlice() const   { return st.random ? cycleSlice : st.sliceBeats; }
         bool   wantedReverse() const { return st.reverse != (st.random && cycleReverse); }
@@ -205,24 +258,40 @@ namespace ccs
             cycleSlice = st.sliceBeats;
             cycleReverse = false;
             cycleSkip = false;
+            cycleGain = 1.0f; cyclePan = 0.0f;
             if (! st.random) return;
+            rollRandom (refreshIndex * 7919 + 13);
+        }
 
+        // One random decision set. chaos 0 = gentle (nearby lengths now and then),
+        // chaos 1 = anything goes: any length on the wheel, reverse, mutes, accents, pan.
+        void rollRandom (int64_t key)
+        {
             const float c = st.chaos;
-            if (hash01 (refreshIndex, 11) < 0.35f + 0.65f * c)
+            cycleSlice = st.sliceBeats;
+            if (hash01 (key, 11) < 0.45f + 0.55f * c)
             {
-                // pick a nearby rate; more chaos -> wider jumps
-                const int span = 1 + (int) std::round (c * 4.0f);
-                const int off = (int) std::floor (hash01 (refreshIndex, 23) * (float) (2 * span + 1)) - span;
                 if (st.freeRate || st.list == nullptr || st.list->n == 0)
-                    cycleSlice = st.sliceBeats * std::pow (2.0, (double) off);   // octaves around the Hz rate
+                {
+                    const float oct = (hash01 (key, 23) * 2.0f - 1.0f) * (1.0f + 3.0f * c);   // +-1..4 octaves
+                    cycleSlice = st.sliceBeats * std::pow (2.0, (double) oct);
+                }
                 else
                 {
-                    const int idx = juce::jlimit (0, st.list->n - 1, st.rateIndex + off * st.listStep);
-                    cycleSlice = st.list->beats[idx];
+                    const int n = st.list->n;
+                    const int span = juce::jmax (1, (int) std::round ((1.0f + 4.0f * c) * (float) st.listStep));
+                    int idx = st.rateIndex + (int) std::floor (hash01 (key, 29) * (float) (2 * span + 1)) - span;
+                    if (c > 0.75f && hash01 (key, 31) < (c - 0.75f) * 2.0f)            // wild: anywhere on the wheel
+                        idx = (int) std::floor (hash01 (key, 37) * (float) n);
+                    cycleSlice = st.list->beats[juce::jlimit (0, n - 1, idx)];
                 }
+                // a slice longer than the refresh never gets heard whole: keep it inside
+                cycleSlice = juce::jlimit (1.0 / 64.0, juce::jmax (1.0 / 64.0, st.refreshBeats), cycleSlice);
             }
-            cycleReverse = hash01 (refreshIndex, 37) < 0.3f * c;
-            cycleSkip    = hash01 (refreshIndex, 53) < 0.25f * c;
+            cycleReverse = hash01 (key, 41) < 0.12f + 0.38f * c;
+            cycleSkip    = hash01 (key, 53) < 0.35f * c * c;
+            cycleGain    = 1.0f - 0.55f * c * hash01 (key, 59);                       // accents
+            cyclePan     = (hash01 (key, 61) * 2.0f - 1.0f) * 0.85f * c;              // stereo jumps
         }
 
         // Per-repeat amplitude window. "Smooth" removes the attack.
@@ -276,6 +345,9 @@ namespace ccs
         bool hasCapture = false;
         double cycleSlice = 0.25;
         bool cycleReverse = false, cycleSkip = false;
+        float cycleGain = 1.0f, cyclePan = 0.0f;
+        int lastRepeat = 0;
+        int64_t rollCounter = 0;
     };
 
     // =================================================================

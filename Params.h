@@ -92,7 +92,9 @@ namespace ccs
     // ---- IDs --------------------------------------------------------------
     namespace id
     {
-        inline const juce::String rate    = "ratePos", refresh = "refresh",
+        inline const juce::String rate    = "ratePos", refresh = "refreshPos",
+                                  refStraight = "refStraight", refTriplet = "refTriplet", refDotted = "refDotted",
+                                  refFree = "refFree", refreshHz = "refreshHz",
                                   modeStraight = "modeStraight", modeTriplet = "modeTriplet", modeDotted = "modeDotted",
                                   freeze  = "freeze",  reverse = "reverse",
                                   random  = "random",  chaos  = "chaos",
@@ -100,7 +102,7 @@ namespace ccs
                                   inGain  = "inGain",  mix    = "mix",    outGain = "outGain",
                                   patOn   = "patOn",   patLen = "patLen", patDest = "patDest",
                                   patDepth = "patDepth",
-                                  rateHz = "rateHz";
+                                  rateHz = "rateHz", rateFree = "rateFree";
 
         inline juce::String slotType (int s) { return "fx" + juce::String (s + 1) + "Type"; }
         inline juce::String slotA    (int s) { return "fx" + juce::String (s + 1) + "A"; }
@@ -178,7 +180,12 @@ namespace ccs
         toggle (id::modeStraight, "Straight", true);
         toggle (id::modeTriplet,  "Triplet",  false);
         toggle (id::modeDotted,   "Dotted",   false);
-        choice (id::refresh, "Refresh",      rateNames, 7);   // 1 bar
+        toggle (id::rateFree,     "Free (Hz)", false);
+        pct    (id::refresh, "Refresh",      7.0f / (float) (numRates - 1));   // 1 bar on the straight wheel
+        toggle (id::refStraight, "Refresh Straight", true);
+        toggle (id::refTriplet,  "Refresh Triplet",  false);
+        toggle (id::refDotted,   "Refresh Dotted",   false);
+        toggle (id::refFree,     "Refresh Free (Hz)", false);
         toggle (id::freeze,  "Freeze",  false);
         toggle (id::reverse, "Reverse", false);
         toggle (id::random,  "Random",  false);
@@ -213,6 +220,7 @@ namespace ccs
 
         // Free rates (Hz instead of note values)
         hz     (id::rateHz,   "Stutter Hz", 8.0f);
+        hz     (id::refreshHz, "Refresh Hz", 0.5f);
         for (int i = 0; i < 2; ++i)
         {
             toggle (id::lfoFree (i), "LFO " + String (i + 1) + " Free", false);
